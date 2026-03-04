@@ -1,0 +1,16 @@
+model_parameters:
+  onnx_model: 'best.onnx'
+  march: 'bernoulli2'  # X5使用bernoulli2架构
+
+input_parameters:
+  input_shape: '1x3x320x320'  # 推荐320以获得更快速度
+  norm_type: 'data_scale'
+  scale_value: 0.00392156862745098  # 1/255
+
+calibration_parameters:
+  cal_data_dir: './calibration_data'  # 100-500张校准图片
+  calibration_type: 'kl_divergence'
+
+compiler_parameters:
+  compile_mode: 'latency'  # 优化延迟
+  optimize_level: 'O3'

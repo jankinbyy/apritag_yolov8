@@ -1,0 +1,10 @@
+# AprilTag 灰度图数据集配置文件
+# 用于 YOLOv8 训练
+
+ch: 1
+names:
+  0: apriltag
+nc: 1
+path: /home/by/文档/工作文档/二维码/traintag/april_dataset_grayscale
+train: images
+val: images

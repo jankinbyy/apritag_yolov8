@@ -1,0 +1,3 @@
+[submodule "lib-dt-apriltags"]
+	path = lib-dt-apriltags
+	url = https://github.com/duckietown/lib-dt-apriltags

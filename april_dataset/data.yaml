@@ -1,0 +1,11 @@
+# AprilTag 数据集配置文件
+# 用于 YOLOv8 训练
+
+path: /home/by/文档/工作文档/二维码/traintag/april_dataset
+train: train/images
+val: val/images
+
+names:
+  0: apriltag
+
+nc: 1
