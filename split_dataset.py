@@ -1,7 +1,8 @@
 import os
 import shutil
-from pathlib import Path
 import random
+
+from data_generate import build_data_yaml_content
 
 DATASET_DIR = "april_dataset"
 TRAIN_RATIO = 0.8
@@ -54,21 +55,15 @@ print(f"训练集: {train_images_dir}")
 print(f"验证集: {val_images_dir}")
 
 abs_dataset_path = os.path.abspath(DATASET_DIR)
-yaml_content = f"""# AprilTag 数据集配置文件
-# 用于 YOLOv8 训练
-
-path: {abs_dataset_path}
-train: train/images
-val: val/images
-
-names:
-  0: apriltag
-
-nc: 1
-"""
+yaml_content = build_data_yaml_content(
+    abs_dataset_path,
+    train="train/images",
+    val="val/images",
+)
 
 yaml_path = os.path.join(DATASET_DIR, "data.yaml")
 with open(yaml_path, 'w', encoding='utf-8') as f:
     f.write(yaml_content)
 
 print(f"\ndata.yaml 已更新: {yaml_path}")
+print("标注格式: YOLOv8-pose (bbox + 4 角点)")

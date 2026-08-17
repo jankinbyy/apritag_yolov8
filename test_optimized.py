@@ -1,7 +1,7 @@
 from ultralytics import YOLO
 import time
 
-model_path = "runs/detect/runs/apriltag_train/apriltag_yolov8n/weights/best.pt"
+model_path = "runs/pose/runs/apriltag_train/apriltag_yolov8n_pose/weights/best.pt"
 test_image = "origin_data/test/test.jpg"
 
 print("=" * 60)

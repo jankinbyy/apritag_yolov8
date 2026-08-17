@@ -1,6 +1,6 @@
 from ultralytics import YOLO
 
-model_path = "runs/detect/runs/apriltag_train/apriltag_yolov8n/weights/best.pt"
+model_path = "runs/pose/runs/apriltag_train/apriltag_yolov8n_pose/weights/best.pt"
 print("加载训练好的模型...")
 model = YOLO(model_path)
 

@@ -13,6 +13,66 @@ LBL_SUBDIR = "labels"
 os.makedirs(os.path.join(SAVE_DIR, IMG_SUBDIR), exist_ok=True)
 os.makedirs(os.path.join(SAVE_DIR, LBL_SUBDIR), exist_ok=True)
 
+# YOLO pose：4 个角点，每个 (x, y, visibility)
+# dt-apriltags 角点顺序：绕 tag 逆时针，从左下角开始
+#   0: bottom-left, 1: bottom-right, 2: top-right, 3: top-left
+KPT_SHAPE = [4, 3]
+FLIP_IDX = [1, 0, 3, 2]  # 水平翻转时 BL<->BR, TR<->TL
+
+
+def tag_to_yolo_pose_line(tag, img_w, img_h, class_id=0):
+    """
+    将 AprilTag 检测结果转为 YOLOv8-pose 标注行：
+    class cx cy w h x1 y1 v1 x2 y2 v2 x3 y3 v3 x4 y4 v4
+    坐标均归一化到 [0, 1]；visibility: 2=可见, 1=越界/遮挡
+    """
+    corners = np.asarray(tag.corners, dtype=np.float64).reshape(-1, 2)
+    if corners.shape[0] != 4:
+        raise ValueError(f"期望 4 个角点，实际得到 {corners.shape[0]}")
+
+    x_min = float(np.clip(corners[:, 0].min(), 0, img_w))
+    y_min = float(np.clip(corners[:, 1].min(), 0, img_h))
+    x_max = float(np.clip(corners[:, 0].max(), 0, img_w))
+    y_max = float(np.clip(corners[:, 1].max(), 0, img_h))
+
+    bw = (x_max - x_min) / img_w
+    bh = (y_max - y_min) / img_h
+    cx = (x_min + x_max) / 2.0 / img_w
+    cy = (y_min + y_max) / 2.0 / img_h
+
+    fields = [str(class_id), f"{cx:.6f}", f"{cy:.6f}", f"{bw:.6f}", f"{bh:.6f}"]
+    for x, y in corners:
+        vis = 2 if (0 <= x <= img_w and 0 <= y <= img_h) else 1
+        xn = float(np.clip(x / img_w, 0.0, 1.0))
+        yn = float(np.clip(y / img_h, 0.0, 1.0))
+        fields.extend([f"{xn:.6f}", f"{yn:.6f}", str(vis)])
+    return " ".join(fields)
+
+
+def build_data_yaml_content(abs_dataset_path, train="images", val="images", extra_lines=""):
+    extra = f"{extra_lines.rstrip()}\n" if extra_lines else ""
+    return f"""# AprilTag Pose 数据集配置文件
+# 用于 YOLOv8n-pose 训练
+# 关键点顺序（AprilTag 角点，逆时针，从左下开始）:
+#   0: bottom-left, 1: bottom-right, 2: top-right, 3: top-left
+
+path: {abs_dataset_path}  # 数据集根目录（绝对路径）
+train: {train}  # 训练图片目录（相对于 path）
+val: {val}    # 验证图片目录（相对于 path）
+
+# Pose 关键点
+kpt_shape: [{KPT_SHAPE[0]}, {KPT_SHAPE[1]}]
+flip_idx: [{FLIP_IDX[0]}, {FLIP_IDX[1]}, {FLIP_IDX[2]}, {FLIP_IDX[3]}]
+
+# 类别定义
+names:
+  0: apriltag  # class 0: AprilTag
+
+# 类别数量
+nc: 1
+{extra}"""
+
+
 def generate_sample_tag(tag_id=0, size=200, save_path="sample_tag.png"):
     """
     注意：dt-apriltags 本身不提供生成 tag 的功能。
@@ -30,13 +90,13 @@ def generate_sample_tag(tag_id=0, size=200, save_path="sample_tag.png"):
 
 def detect_and_annotate_apriltag(image_path=None, use_camera=False):
     """
-    使用 dt-apriltags 检测 AprilTag，并可选自动标注保存为 YOLO 格式
+    使用 dt-apriltags 检测 AprilTag，并可选自动标注保存为 YOLO pose 格式
     """
     # 初始化检测器
     at_detector = Detector(
         searchpath=['apriltags'],
         families=TAG_FAMILY,
-        nthreads=2,               # 根据 CPU 核心调整
+        nthreads=1,               # 多线程在连续检测时可能触发 C 库段错误
         quad_decimate=1.0,
         quad_sigma=0.0,
         refine_edges=1,
@@ -64,7 +124,7 @@ def detect_and_annotate_apriltag(image_path=None, use_camera=False):
         return
 
     print(f"使用 AprilTag 家族: {TAG_FAMILY}")
-    print("按 's' 保存当前帧 + 标注（仅摄像头模式有效）")
+    print("按 's' 保存当前帧 + YOLO-pose 标注（仅摄像头模式有效）")
     print("按 'q' 退出")
 
     while True:
@@ -80,9 +140,10 @@ def detect_and_annotate_apriltag(image_path=None, use_camera=False):
             img = images[0]
 
         frame_count += 1
+        img_raw = img.copy()
 
         # 转为灰度图（dt-apriltags 需要 uint8 灰度）
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        gray = cv2.cvtColor(img_raw, cv2.COLOR_BGR2GRAY)
 
         # 检测
         tags = at_detector.detect(
@@ -92,13 +153,17 @@ def detect_and_annotate_apriltag(image_path=None, use_camera=False):
             tag_size=None
         )
 
-        # 绘制结果
+        # 绘制结果（仅用于显示，不写入训练集）
         for tag in tags:
-            # 四个角点 (像素坐标)
             corners = np.array(tag.corners, dtype=np.int32).reshape(-1, 1, 2)
             cv2.polylines(img, [corners], isClosed=True, color=(0, 255, 0), thickness=3)
 
-            # 在中心写 ID
+            for i, (x, y) in enumerate(tag.corners):
+                pt = (int(x), int(y))
+                cv2.circle(img, pt, 4, (255, 0, 0), -1)
+                cv2.putText(img, str(i), (pt[0] + 4, pt[1] - 4),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 1)
+
             center = np.mean(tag.corners, axis=0).astype(int)
             cv2.putText(img, f"ID:{tag.tag_id}", (center[0]-20, center[1]-10),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
@@ -126,25 +191,15 @@ def detect_and_annotate_apriltag(image_path=None, use_camera=False):
             img_path = os.path.join(SAVE_DIR, IMG_SUBDIR, img_name)
             lbl_path = os.path.join(SAVE_DIR, LBL_SUBDIR, lbl_name)
 
-            cv2.imwrite(img_path, img)
+            cv2.imwrite(img_path, img_raw)
 
-            # 生成 YOLO 格式标注（class 0 = AprilTag，不区分 ID）
-            h, w = img.shape[:2]
+            h, w = img_raw.shape[:2]
             with open(lbl_path, 'w') as f:
                 for tag in tags:
-                    # 边界框：min-max -> xywh 归一化
-                    x_min, y_min = np.min(tag.corners, axis=0)
-                    x_max, y_max = np.max(tag.corners, axis=0)
-                    cx = (x_min + x_max) / 2 / w
-                    cy = (y_min + y_max) / 2 / h
-                    bw = (x_max - x_min) / w
-                    bh = (y_max - y_min) / h
-
-                    # class_id x_center y_center width height （这里 class=0）
-                    f.write(f"0 {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}\n")
+                    f.write(tag_to_yolo_pose_line(tag, w, h) + "\n")
 
             print(f"已保存图像: {img_path}")
-            print(f"已保存标注: {lbl_path}  (YOLO 格式, class 0)")
+            print(f"已保存标注: {lbl_path}  (YOLO-pose, 4 keypoints)")
 
     # 释放资源
     if cap is not None:
@@ -156,21 +211,24 @@ def process_origin_data_batch():
     """
     批量处理 origin_data 目录中的所有图片：
     1. 使用 dt-apriltags 检测 AprilTag
-    2. 绘制检测框并保存到 april_dataset/images
-    3. 生成 YOLO 格式标注文件到 april_dataset/labels
+    2. 保存原始图片到 april_dataset/images（不绘制标注，避免标签泄漏）
+    3. 生成 YOLO-pose 标注文件到 april_dataset/labels
     4. 更新 data.yaml
     """
     # 初始化检测器
-    at_detector = Detector(
-        searchpath=['apriltags'],
-        families=TAG_FAMILY,
-        nthreads=4,
-        quad_decimate=1.0,
-        quad_sigma=0.0,
-        refine_edges=1,
-        decode_sharpening=0.25,
-        debug=0
-    )
+    def create_detector():
+        return Detector(
+            searchpath=['apriltags'],
+            families=TAG_FAMILY,
+            nthreads=1,  # 多线程连续检测可能触发 C 库段错误
+            quad_decimate=1.0,
+            quad_sigma=0.0,
+            refine_edges=1,
+            decode_sharpening=0.25,
+            debug=0
+        )
+
+    at_detector = create_detector()
 
     # 获取所有图片文件
     if not os.path.exists(ORIGIN_DATA_DIR):
@@ -186,6 +244,7 @@ def process_origin_data_batch():
 
     print(f"找到 {len(image_files)} 张图片，开始处理...")
     print(f"使用 AprilTag 家族: {TAG_FAMILY}")
+    print("标注格式: YOLOv8-pose (bbox + 4 角点)")
 
     processed_count = 0
     detected_count = 0
@@ -199,10 +258,8 @@ def process_origin_data_batch():
             print(f"[{idx}/{len(image_files)}] 跳过：无法读取 {img_file}")
             continue
 
-        # 转为灰度图
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        gray = np.ascontiguousarray(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
 
-        # 检测 AprilTag
         tags = at_detector.detect(
             gray,
             estimate_tag_pose=False,
@@ -210,40 +267,17 @@ def process_origin_data_batch():
             tag_size=None
         )
 
-        # 绘制检测框
-        img_annotated = img.copy()
-        for tag in tags:
-            # 四个角点
-            corners = np.array(tag.corners, dtype=np.int32).reshape(-1, 1, 2)
-            cv2.polylines(img_annotated, [corners], isClosed=True, color=(0, 255, 0), thickness=2)
-
-            # 在中心写 ID
-            center = np.mean(tag.corners, axis=0).astype(int)
-            cv2.putText(img_annotated, f"ID:{tag.tag_id}", (center[0]-20, center[1]-10),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
-
         # 保存图片和标注
         base_name = os.path.splitext(img_file)[0]
         save_img_path = os.path.join(SAVE_DIR, IMG_SUBDIR, f"{base_name}.jpg")
         save_lbl_path = os.path.join(SAVE_DIR, LBL_SUBDIR, f"{base_name}.txt")
 
-        # 保存带标注的图片
-        cv2.imwrite(save_img_path, img_annotated)
+        cv2.imwrite(save_img_path, img)
 
-        # 生成 YOLO 格式标注
         h, w = img.shape[:2]
         with open(save_lbl_path, 'w') as f:
             for tag in tags:
-                # 边界框：min-max -> xywh 归一化
-                x_min, y_min = np.min(tag.corners, axis=0)
-                x_max, y_max = np.max(tag.corners, axis=0)
-                cx = (x_min + x_max) / 2 / w
-                cy = (y_min + y_max) / 2 / h
-                bw = (x_max - x_min) / w
-                bh = (y_max - y_min) / h
-
-                # class_id x_center y_center width height (class=0 for AprilTag)
-                f.write(f"0 {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}\n")
+                f.write(tag_to_yolo_pose_line(tag, w, h) + "\n")
 
         processed_count += 1
         if len(tags) > 0:
@@ -264,43 +298,28 @@ def process_origin_data_batch():
 
 def update_data_yaml():
     """
-    创建/更新 data.yaml 文件，用于 YOLOv8 训练
+    创建/更新 data.yaml 文件，用于 YOLOv8n-pose 训练
     """
     yaml_path = os.path.join(SAVE_DIR, "data.yaml")
-    
-    # 获取绝对路径
     abs_dataset_path = os.path.abspath(SAVE_DIR)
-    
-    yaml_content = f"""# AprilTag 数据集配置文件
-# 用于 YOLOv8 训练
+    yaml_content = build_data_yaml_content(abs_dataset_path)
 
-path: {abs_dataset_path}  # 数据集根目录（绝对路径）
-train: images  # 训练图片目录（相对于 path）
-val: images    # 验证图片目录（相对于 path，这里与训练集相同，实际使用时建议分开）
-
-# 类别定义
-names:
-  0: apriltag  # class 0: AprilTag
-
-# 类别数量
-nc: 1
-"""
-    
     with open(yaml_path, 'w', encoding='utf-8') as f:
         f.write(yaml_content)
-    
+
     print(f"\ndata.yaml 已更新: {yaml_path}")
     print("配置内容:")
     print(yaml_content)
 
 
 if __name__ == "__main__":
-    print("=== AprilTag 数据集生成工具 ===")
+    print("=== AprilTag YOLO-pose 数据集生成工具 ===")
     print(f"原始数据目录: {ORIGIN_DATA_DIR}")
     print(f"输出数据集目录: {SAVE_DIR}")
-    print(f"AprilTag 家族: {TAG_FAMILY}\n")
-    
+    print(f"AprilTag 家族: {TAG_FAMILY}")
+    print("模型: YOLOv8n-pose（4 角点关键点）\n")
+
     # 批量处理 origin_data 中的所有图片
     process_origin_data_batch()
-    
-    print("\n数据集生成完成！可以使用 train_mode.py 开始训练。")
+
+    print("\n数据集生成完成！请运行 split_dataset.py 划分训练/验证集，再用 train_mode.py 训练。")

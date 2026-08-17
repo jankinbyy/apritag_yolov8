@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 
 # 灰度图模型路径
-model_path = "runs/detect/runs/apriltag_train/apriltag_yolov8n_grayscale/weights/best.pt"
+model_path = "runs/pose/runs/apriltag_train/apriltag_yolov8n_pose_grayscale/weights/best.pt"
 test_image = "origin_data/test/test.jpg"
 
 print("=== 灰度图模型测试 ===\n")
@@ -46,7 +46,7 @@ print("【ONNX模型测试 - 3通道灰度图输入】")
 print("=" * 60)
 
 # 加载ONNX模型
-onnx_model = YOLO("runs/detect/runs/apriltag_train/apriltag_yolov8n_grayscale/weights/best.onnx")
+onnx_model = YOLO("runs/pose/runs/apriltag_train/apriltag_yolov8n_pose_grayscale/weights/best.onnx")
 
 print("\n方法1：灰度图转3通道（推荐）")
 img = cv2.imread("origin_data/test/test.jpg")

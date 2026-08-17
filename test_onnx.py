@@ -2,7 +2,7 @@ from ultralytics import YOLO
 import time
 import os
 
-pt_model_path = "runs/detect/runs/apriltag_train/apriltag_yolov8n/weights/best.pt"
+pt_model_path = "runs/pose/runs/apriltag_train/apriltag_yolov8n_pose/weights/best.pt"
 onnx_model_path = pt_model_path.replace('.pt', '.onnx')
 test_image = "origin_data/test/test.jpg"
 

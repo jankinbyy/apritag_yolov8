@@ -1,7 +1,7 @@
 from ultralytics import YOLO
 
 # 加载ONNX模型
-model = YOLO("runs/detect/runs/apriltag_train/apriltag_yolov8n/weights/best.onnx")
+model = YOLO("runs/pose/runs/apriltag_train/apriltag_yolov8n_pose/weights/best.onnx")
 
 # 使用320分辨率推理
 results = model("origin_data/test/test.jpg", imgsz=320)

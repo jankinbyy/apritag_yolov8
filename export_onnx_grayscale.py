@@ -4,7 +4,7 @@ import onnx
 from onnx import helper, numpy_helper
 import numpy as np
 
-model_path = "runs/detect/runs/apriltag_train/apriltag_yolov8n_grayscale/weights/best.pt"
+model_path = "runs/pose/runs/apriltag_train/apriltag_yolov8n_pose_grayscale/weights/best.pt"
 
 print("=" * 60)
 print("灰度图模型 ONNX 导出工具")

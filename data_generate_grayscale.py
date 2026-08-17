@@ -2,7 +2,8 @@ import cv2
 import numpy as np
 from dt_apriltags import Detector
 import os
-import yaml
+
+from data_generate import tag_to_yolo_pose_line, build_data_yaml_content
 
 # ====================== 配置 ======================
 TAG_FAMILY = 'tag36h11'
@@ -18,21 +19,24 @@ def process_origin_data_batch_grayscale():
     """
     批量处理 origin_data 目录中的所有图片，保存为灰度图：
     1. 使用 dt-apriltags 检测 AprilTag
-    2. 绘制检测框并保存为灰度图到 april_dataset_grayscale/images
-    3. 生成 YOLO 格式标注文件到 april_dataset_grayscale/labels
+    2. 保存原始灰度图到 april_dataset_grayscale/images
+    3. 生成 YOLO-pose 标注文件到 april_dataset_grayscale/labels
     4. 更新 data.yaml
     """
     # 初始化检测器
-    at_detector = Detector(
-        searchpath=['apriltags'],
-        families=TAG_FAMILY,
-        nthreads=4,
-        quad_decimate=1.0,
-        quad_sigma=0.0,
-        refine_edges=1,
-        decode_sharpening=0.25,
-        debug=0
-    )
+    def create_detector():
+        return Detector(
+            searchpath=['apriltags'],
+            families=TAG_FAMILY,
+            nthreads=1,
+            quad_decimate=1.0,
+            quad_sigma=0.0,
+            refine_edges=1,
+            decode_sharpening=0.25,
+            debug=0
+        )
+
+    at_detector = create_detector()
 
     # 获取所有图片文件
     if not os.path.exists(ORIGIN_DATA_DIR):
@@ -48,6 +52,7 @@ def process_origin_data_batch_grayscale():
 
     print(f"找到 {len(image_files)} 张图片，开始处理为灰度图...")
     print(f"使用 AprilTag 家族: {TAG_FAMILY}")
+    print("标注格式: YOLOv8-pose (bbox + 4 角点)")
 
     processed_count = 0
     detected_count = 0
@@ -61,10 +66,8 @@ def process_origin_data_batch_grayscale():
             print(f"[{idx}/{len(image_files)}] 跳过：无法读取 {img_file}")
             continue
 
-        # 转为灰度图
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        gray = np.ascontiguousarray(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
 
-        # 检测 AprilTag
         tags = at_detector.detect(
             gray,
             estimate_tag_pose=False,
@@ -72,43 +75,17 @@ def process_origin_data_batch_grayscale():
             tag_size=None
         )
 
-        # 在灰度图上绘制检测框（需要转为3通道才能绘制彩色）
-        img_annotated_color = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-        for tag in tags:
-            # 四个角点
-            corners = np.array(tag.corners, dtype=np.int32).reshape(-1, 1, 2)
-            cv2.polylines(img_annotated_color, [corners], isClosed=True, color=(0, 255, 0), thickness=2)
-
-            # 在中心写 ID
-            center = np.mean(tag.corners, axis=0).astype(int)
-            cv2.putText(img_annotated_color, f"ID:{tag.tag_id}", (center[0]-20, center[1]-10),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
-
-        # 转回灰度图保存（训练用纯灰度图）
-        img_annotated_gray = cv2.cvtColor(img_annotated_color, cv2.COLOR_BGR2GRAY)
-
         # 保存图片和标注
         base_name = os.path.splitext(img_file)[0]
         save_img_path = os.path.join(SAVE_DIR, IMG_SUBDIR, f"{base_name}.jpg")
         save_lbl_path = os.path.join(SAVE_DIR, LBL_SUBDIR, f"{base_name}.txt")
 
-        # 保存灰度图
-        cv2.imwrite(save_img_path, gray)  # 保存原始灰度图（不带标注）
+        cv2.imwrite(save_img_path, gray)
 
-        # 生成 YOLO 格式标注
         h, w = gray.shape
         with open(save_lbl_path, 'w') as f:
             for tag in tags:
-                # 边界框：min-max -> xywh 归一化
-                x_min, y_min = np.min(tag.corners, axis=0)
-                x_max, y_max = np.max(tag.corners, axis=0)
-                cx = (x_min + x_max) / 2 / w
-                cy = (y_min + y_max) / 2 / h
-                bw = (x_max - x_min) / w
-                bh = (y_max - y_min) / h
-
-                # class_id x_center y_center width height (class=0 for AprilTag)
-                f.write(f"0 {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}\n")
+                f.write(tag_to_yolo_pose_line(tag, w, h) + "\n")
 
         processed_count += 1
         if len(tags) > 0:
@@ -130,45 +107,32 @@ def process_origin_data_batch_grayscale():
 
 def update_data_yaml():
     """
-    创建/更新 data.yaml 文件，用于 YOLOv8 灰度图训练
+    创建/更新 data.yaml 文件，用于 YOLOv8n-pose 灰度图训练
     """
     yaml_path = os.path.join(SAVE_DIR, "data.yaml")
-    
-    # 获取绝对路径
     abs_dataset_path = os.path.abspath(SAVE_DIR)
-    
-    # 创建配置字典
-    data_config = {
-        'path': abs_dataset_path,
-        'train': 'images',
-        'val': 'images',
-        'names': {0: 'apriltag'},
-        'nc': 1,
-        'ch': 1  # 关键：设置为单通道（灰度图）
-    }
-    
+    yaml_content = build_data_yaml_content(
+        abs_dataset_path,
+        extra_lines="ch: 1  # 单通道灰度图"
+    )
+
     with open(yaml_path, 'w', encoding='utf-8') as f:
-        # 添加注释
-        f.write("# AprilTag 灰度图数据集配置文件\n")
-        f.write("# 用于 YOLOv8 训练\n\n")
-        yaml.dump(data_config, f, allow_unicode=True, default_flow_style=False)
-    
+        f.write(yaml_content)
+
     print(f"\ndata.yaml 已更新: {yaml_path}")
     print("配置内容:")
-    print(f"  path: {abs_dataset_path}")
-    print(f"  通道数 (ch): 1 (灰度图)")
-    print(f"  类别数 (nc): 1")
+    print(yaml_content)
 
 
 if __name__ == "__main__":
-    print("=== AprilTag 灰度图数据集生成工具 ===")
+    print("=== AprilTag 灰度图 YOLO-pose 数据集生成工具 ===")
     print(f"原始数据目录: {ORIGIN_DATA_DIR}")
     print(f"输出数据集目录: {SAVE_DIR}")
     print(f"AprilTag 家族: {TAG_FAMILY}")
+    print("模型: YOLOv8n-pose（4 角点关键点）")
     print(f"图片格式: 灰度图（单通道）\n")
-    
-    # 批量处理 origin_data 中的所有图片，保存为灰度图
+
     process_origin_data_batch_grayscale()
-    
+
     print("\n灰度图数据集生成完成！")
     print("可以使用 train_mode_grayscale.py 开始训练。")
